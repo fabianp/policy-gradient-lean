@@ -28,19 +28,20 @@ The structure mirrors the definitions and derivations in Part 2 step by step:
     equal to the expected return `b = 𝔼[G]` minimizes the mean squared error `𝔼[(G - c)²]` over all
     constants `c` (`eq:expected_return_baseline`).
 * **Quadratic $O(T^2)$ Variance Bound (`eq:bounded_rewards` – `eq:baseline_second_moment`)**:
-  - **Step 1️⃣ (`eq:return_variance_bound`)**: `geom_sum_Ico_le` and
-    `return_variance_bound_of_mixing` bound the variance of `m = T - t` rewards under bounded
-    rewards `|r_k| ≤ rmax` and geometric covariance decay `|Cov(r_i, r_j)| ≤ M ρ^{|i-j|}` by
-    `(T - t) K_r`, where `K_r = rmax² + 2 M ρ / (1 - ρ)` (`rewardVarianceConst`).
+  - **Step 1️⃣ (`eq:return_variance_bound`)**: `totalVariance_finsetSum`, `geom_sum_Ico_le`,
+    `return_variance_bound_of_mixing`, and `rewardToGo_variance_bound_of_mixing` prove directly
+    on `rewardToGo r t` that under bounded rewards `|r_k| ≤ rmax` and geometric covariance decay
+    `|Cov(r_i, r_j)| ≤ M ρ^{|i-j|}`, `Var(G_t) ≤ (T - t) K_r`, where
+    `K_r = rmax² + 2 M ρ / (1 - ρ)` (`rewardVarianceConst`).
   - **Step 2️⃣ (`eq:per_step_moment_bound`)**: `baselineStep_secondMoment_bound` combines the
     score bound `‖X_t‖² ≤ C` with the centered return variance bound `𝔼[(G_t - b_t)²] ≤ (T - t) K_r`
     to obtain `𝔼[‖Y_t‖²] ≤ (T - t) K_r C`.
   - **Step 3️⃣ (`eq:baseline_second_moment` & `eq:baseline_variance_bound`)**:
-    `sum_horizon_remaining_eq` and `sum_horizon_remaining_le_sq` establish
-    `∑ t, (T - t) = T(T + 1)/2 ≤ T²`, and `baseline_variance_bound` combines Steps 1️⃣–3️⃣ with
-    `totalVariance_le_secondMoment` and `score_sum_secondMoment` from Part 1 to prove:
+    `totalVariance_finsetSum_of_corr_decay`, `sum_range_sub_eq`, and
+    `sum_horizon_remaining_le_sq` combine Steps 1️⃣–3️⃣ under geometric correlation decay
+    `|Cov(Y_i, Y_j)| ≤ ρ^{|i-j|} √(Var(Y_i) Var(Y_j))` to prove:
 
-        totalVariance μ (baselineEstimator X G b) ≤ T² K_r C.
+        totalVariance μ (baselineEstimator X G b) ≤ ((1 + ρ) / (1 - ρ)) T² K_r C.
 -/
 
 open MeasureTheory Filter
@@ -167,6 +168,163 @@ lemma return_variance_bound_of_mixing (m : ℕ) (rmax M ρ : ℝ)
   unfold rewardVarianceConst
   linarith
 
+omit [CompleteSpace E] in
+/-- Variance of a finite sum of `L²(μ)` random vectors expands into the sum of individual
+variances plus all off-diagonal covariances:
+`Var(∑_{i ∈ s} f_i) = ∑_{i ∈ s} Var(f_i) + ∑_{i ∈ s} ∑_{j ∈ s \ {i}} Cov(f_i, f_j)`. -/
+lemma totalVariance_finsetSum {ι : Type*} [DecidableEq ι] (s : Finset ι) (f : ι → Ω → E)
+    (hf : ∀ i ∈ s, MemLp (f i) 2 μ) :
+    totalVariance μ (fun τ => ∑ i ∈ s, f i τ) =
+      ∑ i ∈ s, totalVariance μ (f i) +
+        ∑ i ∈ s, ∑ j ∈ s.erase i, totalCovariance μ (f i) (f j) := by
+  let fc : ι → Ω → E := fun i τ => f i τ - 𝔼[μ; f i]
+  have hfc : ∀ i ∈ s, MemLp (fc i) 2 μ := fun i hi => (hf i hi).sub (memLp_const _)
+  have hint : ∀ i ∈ s, ∀ j ∈ s, Integrable (fun τ => ⟪fc i τ, fc j τ⟫_ℝ) μ :=
+    fun i hi j hj => integrable_inner_of_memLp (hfc i hi) (hfc j hj)
+  have hmean : 𝔼[μ; fun τ => ∑ i ∈ s, f i τ] = ∑ i ∈ s, 𝔼[μ; f i] :=
+    integral_finsetSum s fun i hi => (hf i hi).integrable (by norm_num)
+  have hpoint : ∀ τ, ‖(∑ i ∈ s, f i τ) - 𝔼[μ; fun τ => ∑ i ∈ s, f i τ]‖ ^ 2 =
+      ∑ i ∈ s, ∑ j ∈ s, ⟪fc i τ, fc j τ⟫_ℝ := by
+    intro τ
+    rw [hmean, ← Finset.sum_sub_distrib, ← real_inner_self_eq_norm_sq, sum_inner]
+    refine Finset.sum_congr rfl fun i _ => ?_
+    rw [inner_sum]
+  unfold totalVariance totalCovariance
+  simp_rw [hpoint]
+  rw [integral_finsetSum s fun i hi =>
+    integrable_finsetSum s fun j hj => hint i hi j hj]
+  rw [← Finset.sum_add_distrib]
+  refine Finset.sum_congr rfl fun i hi => ?_
+  rw [integral_finsetSum s fun j hj => hint i hi j hj, ← Finset.add_sum_erase _ _ hi]
+  congr 1
+  simp_rw [fc, real_inner_self_eq_norm_sq]
+
+/-- Reusable geometric off-diagonal sum bound on any subset `S ⊆ Fin T`:
+for `ρ ∈ [0, 1)` and any index `i : Fin T`,
+`∑_{j ∈ S \ {i}} ρ^{|i - j|} ≤ 2 ρ / (1 - ρ)`. -/
+lemma sum_erase_geom_le {T : ℕ} {ρ : ℝ} (hρ0 : 0 ≤ ρ) (hρ1 : ρ < 1)
+    (S : Finset (Fin T)) (i : Fin T) :
+    (∑ j ∈ S.erase i, ρ ^ Int.natAbs ((i.val : ℤ) - j.val)) ≤ 2 * ρ / (1 - ρ) := by
+  have hgeom : (∑ d ∈ Finset.Ico 1 (T + 1), ρ ^ d) ≤ ρ / (1 - ρ) :=
+    geom_sum_Ico_le hρ0 hρ1 T
+  have hsplit : ∑ j ∈ S.erase i, ρ ^ Int.natAbs ((i.val : ℤ) - j.val) =
+      (∑ j ∈ (S.erase i).filter (fun j => i < j), ρ ^ (j.val - i.val)) +
+      (∑ j ∈ (S.erase i).filter (fun j => ¬ i < j), ρ ^ (i.val - j.val)) := by
+    rw [← Finset.sum_filter_add_sum_filter_not (S.erase i) (fun j => i < j)]
+    congr 1
+    · refine Finset.sum_congr rfl fun j hj => ?_
+      have hlt : i.val < j.val := (Finset.mem_filter.mp hj).2
+      congr 1
+      omega
+    · refine Finset.sum_congr rfl fun j hj => ?_
+      have hle : j.val ≤ i.val := not_lt.mp (Finset.mem_filter.mp hj).2
+      congr 1
+      omega
+  have hhi : (∑ j ∈ (S.erase i).filter (fun j => i < j), ρ ^ (j.val - i.val)) ≤ ρ / (1 - ρ) := by
+    have hsub : (Finset.image (fun j : Fin T => j.val - i.val)
+        ((S.erase i).filter (fun j => i < j))) ⊆ Finset.Ico 1 (T + 1) := by
+      intro d hd
+      rcases Finset.mem_image.mp hd with ⟨j, hj, rfl⟩
+      have hlt : i.val < j.val := (Finset.mem_filter.mp hj).2
+      have hjlt : j.val < T := j.isLt
+      exact Finset.mem_Ico.mpr ⟨by omega, by omega⟩
+    have hinj : Set.InjOn (fun j : Fin T => j.val - i.val)
+        ↑((S.erase i).filter (fun j => i < j)) := by
+      intro j₁ hj₁ j₂ hj₂ heq
+      dsimp only at heq
+      have h1 : i.val < j₁.val := (Finset.mem_filter.mp hj₁).2
+      have h2 : i.val < j₂.val := (Finset.mem_filter.mp hj₂).2
+      exact Fin.ext (by omega)
+    calc
+      ∑ j ∈ (S.erase i).filter (fun j => i < j), ρ ^ (j.val - i.val)
+          = ∑ d ∈ Finset.image (fun j : Fin T => j.val - i.val)
+              ((S.erase i).filter (fun j => i < j)), ρ ^ d := by
+            rw [Finset.sum_image (fun j₁ hj₁ j₂ hj₂ h => hinj hj₁ hj₂ h)]
+      _ ≤ ∑ d ∈ Finset.Ico 1 (T + 1), ρ ^ d :=
+            Finset.sum_le_sum_of_subset_of_nonneg hsub fun d _ _ => pow_nonneg hρ0 d
+      _ ≤ ρ / (1 - ρ) := hgeom
+  have hlo : (∑ j ∈ (S.erase i).filter (fun j => ¬ i < j), ρ ^ (i.val - j.val)) ≤ ρ / (1 - ρ) := by
+    have hsub : (Finset.image (fun j : Fin T => i.val - j.val)
+        ((S.erase i).filter (fun j => ¬ i < j))) ⊆ Finset.Ico 1 (T + 1) := by
+      intro d hd
+      rcases Finset.mem_image.mp hd with ⟨j, hj, rfl⟩
+      have hmem := Finset.mem_filter.mp hj
+      have hne : j.val ≠ i.val := fun h => (Finset.ne_of_mem_erase hmem.1) (Fin.ext h)
+      have hle : j.val ≤ i.val := not_lt.mp hmem.2
+      have hilt : i.val < T := i.isLt
+      exact Finset.mem_Ico.mpr ⟨by omega, by omega⟩
+    have hinj : Set.InjOn (fun j : Fin T => i.val - j.val)
+        ↑((S.erase i).filter (fun j => ¬ i < j)) := by
+      intro j₁ hj₁ j₂ hj₂ heq
+      dsimp only at heq
+      have h1 : j₁.val ≤ i.val := not_lt.mp (Finset.mem_filter.mp hj₁).2
+      have h2 : j₂.val ≤ i.val := not_lt.mp (Finset.mem_filter.mp hj₂).2
+      exact Fin.ext (by omega)
+    calc
+      ∑ j ∈ (S.erase i).filter (fun j => ¬ i < j), ρ ^ (i.val - j.val)
+          = ∑ d ∈ Finset.image (fun j : Fin T => i.val - j.val)
+              ((S.erase i).filter (fun j => ¬ i < j)), ρ ^ d := by
+            rw [Finset.sum_image (fun j₁ hj₁ j₂ hj₂ h => hinj hj₁ hj₂ h)]
+      _ ≤ ∑ d ∈ Finset.Ico 1 (T + 1), ρ ^ d :=
+            Finset.sum_le_sum_of_subset_of_nonneg hsub fun d _ _ => pow_nonneg hρ0 d
+      _ ≤ ρ / (1 - ρ) := hgeom
+  calc
+    ∑ j ∈ S.erase i, ρ ^ Int.natAbs ((i.val : ℤ) - j.val)
+        ≤ ρ / (1 - ρ) + ρ / (1 - ρ) := by linarith
+    _ = 2 * ρ / (1 - ρ) := by ring
+
+/-- Step 1️⃣ (`eq:return_variance_bound`) proved directly on `rewardToGo r t`:
+under bounded per-step rewards `|r_k| ≤ rmax` (`eq:bounded_rewards`) and geometric covariance decay
+`|Cov(r_i, r_j)| ≤ M ρ^{|i - j|}` (`eq:mixing_assumption`) with `M ≥ 0` and `ρ ∈ [0, 1)`,
+the variance of `G_t = ∑_{k ≥ t} r_k` is bounded by `(T - t) K_r`. -/
+lemma rewardToGo_variance_bound_of_mixing {T : ℕ} (r : Fin T → Ω → ℝ)
+    (rmax M ρ : ℝ) (hM : 0 ≤ M) (hρ0 : 0 ≤ ρ) (hρ1 : ρ < 1)
+    (hr : ∀ k : Fin T, MemLp (r k) 2 μ)
+    (hbound : ∀ k τ, |r k τ| ≤ rmax)
+    (hmix : ∀ i j : Fin T, i ≠ j →
+      |totalCovariance μ (r i) (r j)| ≤ M * ρ ^ Int.natAbs ((i.val : ℤ) - j.val))
+    (t : Fin T) :
+    totalVariance μ (rewardToGo r t) ≤
+      ((T - t.val : ℕ) : ℝ) * rewardVarianceConst rmax M ρ := by
+  let S : Finset (Fin T) := Finset.Ici t
+  have hcard : S.card = T - t.val := by
+    simp [S]
+  rw [show rewardToGo r t = fun τ => ∑ k ∈ S, r k τ from rfl,
+    totalVariance_finsetSum S r (fun k _ => hr k)]
+  apply return_variance_bound_of_mixing (T - t.val) rmax M ρ
+  · -- Diagonal bound: `∑_{k ≥ t} Var(r_k) ≤ (T - t) rmax²`
+    have hdiag_term : ∀ k ∈ S, totalVariance μ (r k) ≤ rmax ^ 2 := by
+      intro k _
+      calc
+        totalVariance μ (r k) ≤ 𝔼[τ ∂μ, ‖r k τ‖ ^ 2] := totalVariance_le_secondMoment (hr k)
+        _ ≤ 𝔼[τ ∂μ, rmax ^ 2] := by
+          refine integral_mono_ae (hr k).norm.integrable_sq (integrable_const _)
+            (Eventually.of_forall fun τ => ?_)
+          simp only [Real.norm_eq_abs]
+          exact pow_le_pow_left₀ (abs_nonneg _) (hbound k τ) 2
+        _ = rmax ^ 2 := by simp
+    calc
+      ∑ k ∈ S, totalVariance μ (r k) ≤ ∑ _k ∈ S, rmax ^ 2 := Finset.sum_le_sum hdiag_term
+      _ = ((T - t.val : ℕ) : ℝ) * rmax ^ 2 := by simp [hcard]
+  · -- Off-diagonal bound: `∑_{i ≥ t} ∑_{j ≥ t, j ≠ i} Cov(r_i, r_j) ≤ (T - t) (2 M ρ / (1 - ρ))`
+    have hoff_term : ∀ i ∈ S,
+        ∑ j ∈ S.erase i, totalCovariance μ (r i) (r j) ≤ 2 * M * ρ / (1 - ρ) := by
+      intro i _
+      calc
+        ∑ j ∈ S.erase i, totalCovariance μ (r i) (r j)
+            ≤ ∑ j ∈ S.erase i, M * ρ ^ Int.natAbs ((i.val : ℤ) - j.val) :=
+              Finset.sum_le_sum fun j hj =>
+                (le_abs_self _).trans (hmix i j (Finset.ne_of_mem_erase hj).symm)
+        _ = M * ∑ j ∈ S.erase i, ρ ^ Int.natAbs ((i.val : ℤ) - j.val) := by
+              rw [Finset.mul_sum]
+        _ ≤ M * (2 * ρ / (1 - ρ)) :=
+              mul_le_mul_of_nonneg_left (sum_erase_geom_le hρ0 hρ1 S i) hM
+        _ = 2 * M * ρ / (1 - ρ) := by ring
+    calc
+      ∑ i ∈ S, ∑ j ∈ S.erase i, totalCovariance μ (r i) (r j)
+          ≤ ∑ _i ∈ S, (2 * M * ρ / (1 - ρ)) := Finset.sum_le_sum hoff_term
+      _ = ((T - t.val : ℕ) : ℝ) * (2 * M * ρ / (1 - ρ)) := by simp [hcard]
+
 /-! ### Step 2️⃣: Per-step second moments (`eq:per_step_moment_bound`) -/
 
 omit [CompleteSpace E] [IsProbabilityMeasure μ] in
@@ -226,29 +384,124 @@ lemma sum_horizon_remaining_le_sq (T : ℕ) :
         ≤ ∑ _t : Fin T, (T : ℝ) := Finset.sum_le_sum (fun t _ => hterm t)
     _ = (T : ℝ) ^ 2 := by simp [sq]
 
-/-- Centered per-step gradient contributions `Y_i, Y_j` (`i ≠ j`) are uncorrelated
-(`𝔼[⟪Y_i, Y_j⟫] = 0`), obtained immediately from `PolicyRollout.orthogonal_smul` (Part 1)
-with scalar weights `w_t(τ) = G_t(τ) - b_t(τ)`. -/
-lemma orthogonal_baselineSteps_of_finite_policy [Fintype Ω] [DiscreteMeasurableSpace Ω]
-    {T : ℕ} {H A : Type*} [Fintype H] [DecidableEq H] [Fintype A] [DecidableEq A]
-    (P : PolicyRollout E μ T H A) (G b : Fin T → Ω → ℝ)
-    (hadapt : P.AdaptedWeight (fun t τ => G t τ - b t τ)) :
-    ∀ i j : Fin T, i ≠ j →
-      𝔼[τ ∂μ, ⟪baselineStep P.score G b i τ, baselineStep P.score G b j τ⟫_ℝ] = 0 :=
-  P.orthogonal_smul (fun t τ => G t τ - b t τ) hadapt
+omit [CompleteSpace E] in
+/-- Under geometric correlation decay `|Cov(Y_i, Y_j)| ≤ ρ^{|i - j|} √(Var(Y_i) Var(Y_j))`
+(`ρ ∈ [0, 1)`), AM-GM (`√(ab) ≤ (a + b)/2`) and `sum_erase_geom_le` bound the total variance
+of `∑_t Y_t` by `((1 + ρ) / (1 - ρ)) ∑_t Var(Y_t)`. When `ρ = 0` (uncorrelated steps),
+the factor reduces to `1`. -/
+lemma totalVariance_finsetSum_of_corr_decay {T : ℕ} (Y : Fin T → Ω → E)
+    (ρ : ℝ) (hρ0 : 0 ≤ ρ) (hρ1 : ρ < 1)
+    (hY : ∀ t, MemLp (Y t) 2 μ)
+    (hcorr : ∀ i j : Fin T, i ≠ j →
+      |totalCovariance μ (Y i) (Y j)| ≤
+        ρ ^ Int.natAbs ((i.val : ℤ) - j.val) *
+          Real.sqrt (totalVariance μ (Y i) * totalVariance μ (Y j))) :
+    totalVariance μ (scoreSum Y) ≤
+      ((1 + ρ) / (1 - ρ)) * ∑ t : Fin T, totalVariance μ (Y t) := by
+  have hvar_nonneg : ∀ t : Fin T, 0 ≤ totalVariance μ (Y t) := fun t =>
+    integral_nonneg fun _ => sq_nonneg _
+  have hcov_le : ∀ i : Fin T, ∀ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+      totalCovariance μ (Y i) (Y j) ≤
+        (1 / 2 : ℝ) * (ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y i) +
+          ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y j)) := by
+    intro i j hj
+    have hne : i ≠ j := (Finset.ne_of_mem_erase hj).symm
+    have hsqrt : Real.sqrt (totalVariance μ (Y i) * totalVariance μ (Y j)) ≤
+        (totalVariance μ (Y i) + totalVariance μ (Y j)) / 2 := by
+      have hsq : 0 ≤ (Real.sqrt (totalVariance μ (Y i)) - Real.sqrt (totalVariance μ (Y j))) ^ 2 :=
+        sq_nonneg _
+      rw [Real.sqrt_mul (hvar_nonneg i)]
+      nlinarith [Real.sq_sqrt (hvar_nonneg i), Real.sq_sqrt (hvar_nonneg j)]
+    have h1 := (le_abs_self _).trans (hcorr i j hne)
+    have h2 : ρ ^ Int.natAbs ((i.val : ℤ) - j.val) *
+        Real.sqrt (totalVariance μ (Y i) * totalVariance μ (Y j)) ≤
+        ρ ^ Int.natAbs ((i.val : ℤ) - j.val) *
+          ((totalVariance μ (Y i) + totalVariance μ (Y j)) / 2) :=
+      mul_le_mul_of_nonneg_left hsqrt (pow_nonneg hρ0 _)
+    linarith
+  have hswap : (∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+        ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y j)) =
+      ∑ j : Fin T, ∑ i ∈ (Finset.univ : Finset (Fin T)).erase j,
+        ρ ^ Int.natAbs ((j.val : ℤ) - i.val) * totalVariance μ (Y j) := by
+    calc
+      (∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+          ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y j))
+          = ∑ i : Fin T, ∑ j : Fin T,
+              if j = i then 0 else ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y j) := by
+            refine Finset.sum_congr rfl fun i _ => ?_
+            symm
+            rw [← Finset.sum_erase_add _ _ (Finset.mem_univ i)]
+            simp only [ite_true, add_zero]
+            refine Finset.sum_congr rfl fun j hj => ?_
+            simp [Finset.ne_of_mem_erase hj]
+      _ = ∑ j : Fin T, ∑ i : Fin T,
+              if j = i then 0 else ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y j) :=
+            Finset.sum_comm
+      _ = ∑ j : Fin T, ∑ i ∈ (Finset.univ : Finset (Fin T)).erase j,
+              ρ ^ Int.natAbs ((j.val : ℤ) - i.val) * totalVariance μ (Y j) := by
+            refine Finset.sum_congr rfl fun j _ => ?_
+            rw [← Finset.sum_erase_add _ _ (Finset.mem_univ j)]
+            simp only [ite_true, add_zero]
+            refine Finset.sum_congr rfl fun i hi => ?_
+            have hne : j ≠ i := (Finset.ne_of_mem_erase hi).symm
+            simp only [hne, ite_false]
+            congr 2
+            omega
+  have hoff : ∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+        totalCovariance μ (Y i) (Y j) ≤
+      (2 * ρ / (1 - ρ)) * ∑ t : Fin T, totalVariance μ (Y t) := by
+    have hsum1 : ∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+          totalCovariance μ (Y i) (Y j) ≤
+        (1 / 2 : ℝ) * ((∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+            ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y i)) +
+          (∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+            ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y j))) := by
+      rw [← Finset.sum_add_distrib, Finset.mul_sum]
+      refine Finset.sum_le_sum fun i _ => ?_
+      rw [← Finset.sum_add_distrib, Finset.mul_sum]
+      exact Finset.sum_le_sum (hcov_le i)
+    have hdiag_bound : ∀ i : Fin T,
+        (∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+          ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y i)) ≤
+        (2 * ρ / (1 - ρ)) * totalVariance μ (Y i) := by
+      intro i
+      rw [← Finset.sum_mul]
+      exact mul_le_mul_of_nonneg_right (sum_erase_geom_le hρ0 hρ1 Finset.univ i) (hvar_nonneg i)
+    have hboth : (∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+          ρ ^ Int.natAbs ((i.val : ℤ) - j.val) * totalVariance μ (Y i)) ≤
+        (2 * ρ / (1 - ρ)) * ∑ t : Fin T, totalVariance μ (Y t) := by
+      rw [Finset.mul_sum]
+      exact Finset.sum_le_sum fun i _ => hdiag_bound i
+    rw [hswap] at hsum1
+    linarith
+  have h1ρ : 1 - ρ ≠ 0 := ne_of_gt (sub_pos.mpr hρ1)
+  calc
+    totalVariance μ (scoreSum Y)
+        = ∑ t : Fin T, totalVariance μ (Y t) +
+          ∑ i : Fin T, ∑ j ∈ (Finset.univ : Finset (Fin T)).erase i,
+            totalCovariance μ (Y i) (Y j) :=
+          totalVariance_finsetSum Finset.univ Y (fun t _ => hY t)
+    _ ≤ ∑ t : Fin T, totalVariance μ (Y t) +
+          (2 * ρ / (1 - ρ)) * ∑ t : Fin T, totalVariance μ (Y t) := by linarith
+    _ = ((1 + ρ) / (1 - ρ)) * ∑ t : Fin T, totalVariance μ (Y t) := by
+          field_simp [h1ρ]
+          ring
 
 /-- Core theorem corresponding to Equations `eq:baseline_variance_bound` and
-`eq:baseline_second_moment` in the blog post. Reuses `totalVariance_le_secondMoment` and
-`score_sum_secondMoment` from `PolicyGradientVariance` (Part 1). -/
+`eq:baseline_second_moment` in the blog post under geometric correlation decay
+`|Cov(Y_i, Y_j)| ≤ ρ^{|i - j|} √(Var(Y_i) Var(Y_j))` (`ρ ∈ [0, 1)`). Works on any
+probability space `(Ω, μ)` and real Hilbert space `E`. -/
 theorem baseline_variance_bound {T : ℕ} (X : Fin T → Ω → E) (G b : Fin T → Ω → ℝ)
-    (Kr C : ℝ)
+    (Kr C ρ : ℝ) (hρ0 : 0 ≤ ρ) (hρ1 : ρ < 1)
     (hY : ∀ t, MemLp (baselineStep X G b t) 2 μ)
-    (horth : ∀ i j, i ≠ j → 𝔼[τ ∂μ, ⟪baselineStep X G b i τ, baselineStep X G b j τ⟫_ℝ] = 0)
+    (hcorr : ∀ i j : Fin T, i ≠ j →
+      |totalCovariance μ (baselineStep X G b i) (baselineStep X G b j)| ≤
+        ρ ^ Int.natAbs ((i.val : ℤ) - j.val) *
+          Real.sqrt (totalVariance μ (baselineStep X G b i) *
+            totalVariance μ (baselineStep X G b j)))
     (hstep : ∀ t : Fin T, 𝔼[τ ∂μ, ‖baselineStep X G b t τ‖ ^ 2] ≤ ((T - t.val : ℕ) : ℝ) * Kr * C) :
-    totalVariance μ (baselineEstimator X G b) ≤ (T : ℝ) ^ 2 * Kr * C := by
-  -- Verify `ĝ_b = ∑_t Y_t ∈ L²(μ)` so its second moment is well-defined
-  have hg : MemLp (baselineEstimator X G b) 2 μ :=
-    memLp_finsetSum Finset.univ (fun t _ => hY t)
+    totalVariance μ (baselineEstimator X G b) ≤
+      ((1 + ρ) / (1 - ρ)) * (T : ℝ) ^ 2 * Kr * C := by
   -- Establish `(∑_t (T - t)) * (K_r C) ≤ T² * (K_r C)` without needing sign assumptions on `K_r, C`:
   -- when `T = 0` both sides are `0`, and when `T > 0`, `0 ≤ 𝔼[‖Y_0‖²] ≤ T K_r C` implies `0 ≤ K_r C`.
   have hsum_bound : (∑ t : Fin T, ((T - t.val : ℕ) : ℝ)) * (Kr * C) ≤ (T : ℝ) ^ 2 * (Kr * C) := by
@@ -261,60 +514,96 @@ theorem baseline_variance_bound {T : ℕ} (X : Fin T → Ω → E) (G b : Fin T 
         simpa [mul_assoc] using h0_nonneg.trans ht0
       have hKrC : 0 ≤ Kr * C := nonneg_of_mul_nonneg_right hTKrC (Nat.cast_pos.mpr hT)
       exact mul_le_mul_of_nonneg_right (sum_horizon_remaining_le_sq T) hKrC
+  have hmix_nonneg : 0 ≤ (1 + ρ) / (1 - ρ) :=
+    div_nonneg (by linarith) (sub_pos.mpr hρ1).le
   -- Step 3️⃣ chain of inequalities (`eq:baseline_second_moment` in Part 2):
   calc
-    -- Line 1: `Var(ĝ_b) = 𝔼[‖ĝ_b‖²] - ‖𝔼[ĝ_b]‖² ≤ 𝔼[‖ĝ_b‖²]`
+    -- Line 1: expand `Var(∑_t Y_t)` and bound off-diagonal covariances via geometric correlation decay
     totalVariance μ (baselineEstimator X G b)
-        ≤ 𝔼[τ ∂μ, ‖baselineEstimator X G b τ‖ ^ 2] :=
-          totalVariance_le_secondMoment hg
-    -- Line 2: apply the Pythagorean identity `𝔼[‖∑_t Y_t‖²] = ∑_t 𝔼[‖Y_t‖²]` for orthogonal increments `Y_t`
-    _ = ∑ t : Fin T, 𝔼[τ ∂μ, ‖baselineStep X G b t τ‖ ^ 2] :=
-          score_sum_secondMoment (baselineStep X G b) hY horth
+        ≤ ((1 + ρ) / (1 - ρ)) * ∑ t : Fin T, totalVariance μ (baselineStep X G b t) :=
+          totalVariance_finsetSum_of_corr_decay (baselineStep X G b) ρ hρ0 hρ1 hY hcorr
+    -- Line 2: bound each step's variance by its second moment `Var(Y_t) ≤ 𝔼[‖Y_t‖²]`
+    _ ≤ ((1 + ρ) / (1 - ρ)) * ∑ t : Fin T, 𝔼[τ ∂μ, ‖baselineStep X G b t τ‖ ^ 2] :=
+          mul_le_mul_of_nonneg_left
+            (Finset.sum_le_sum fun t _ => totalVariance_le_secondMoment (hY t)) hmix_nonneg
     -- Line 3 (`eq:per_step_moment_bound`): bound each per-step second moment `𝔼[‖Y_t‖²] ≤ (T - t) K_r C`
-    _ ≤ ∑ t : Fin T, (((T - t.val : ℕ) : ℝ) * Kr * C) :=
-          Finset.sum_le_sum (fun t _ => hstep t)
+    _ ≤ ((1 + ρ) / (1 - ρ)) * ∑ t : Fin T, (((T - t.val : ℕ) : ℝ) * Kr * C) :=
+          mul_le_mul_of_nonneg_left
+            (Finset.sum_le_sum fun t _ => hstep t) hmix_nonneg
     -- Line 4: factor `K_r C` out of the sum over time steps `t`
-    _ = (∑ t : Fin T, ((T - t.val : ℕ) : ℝ)) * (Kr * C) := by
+    _ = ((1 + ρ) / (1 - ρ)) * ((∑ t : Fin T, ((T - t.val : ℕ) : ℝ)) * (Kr * C)) := by
+          congr 1
           simp_rw [mul_assoc, ← Finset.sum_mul]
     -- Line 5: bound the triangular horizon sum `∑_{t=0}^{T-1} (T - t) = T(T+1)/2 ≤ T²`
-    _ ≤ (T : ℝ) ^ 2 * (Kr * C) := hsum_bound
-    -- Rearrange factors: `T² (K_r C) = T² K_r C`
-    _ = (T : ℝ) ^ 2 * Kr * C := by ring
+    _ ≤ ((1 + ρ) / (1 - ρ)) * ((T : ℝ) ^ 2 * (Kr * C)) :=
+          mul_le_mul_of_nonneg_left hsum_bound hmix_nonneg
+    -- Rearrange factors: `((1 + ρ) / (1 - ρ)) T² (K_r C) = ((1 + ρ) / (1 - ρ)) T² K_r C`
+    _ = ((1 + ρ) / (1 - ρ)) * (T : ℝ) ^ 2 * Kr * C := by ring
 
-/-- Main theorem stated in the framed lemma of Part 2 (`eq:baseline_variance_bound`):
-for a differentiable policy rollout `P` with bounded per-step score norms `‖X_t(τ)‖² ≤ C`
-(`eq:bounded_scores`) and centered return variance bounded by `(T - t) K_r`
-(`eq:return_variance_bound`), the total variance of the baseline estimator satisfies
-`Var(ĝ_b) ≤ T² K_r C`, where `K_r = r_max² + 2 M ρ / (1 - ρ)`. -/
+/-- Main theorem combining Step 2️⃣ (`baselineStep_secondMoment_bound`) and Step 3️⃣
+(`baseline_variance_bound`) on any probability space `(Ω, μ)` and real Hilbert space `E`:
+when per-step score norms satisfy `‖X_t‖² ≤ C` (`eq:bounded_scores`), centered return variance
+satisfies `𝔼[(G_t - b_t)²] ≤ (T - t) K_r` (`eq:return_variance_bound`), and per-step gradient
+contributions satisfy geometric correlation decay `|Cov(Y_i, Y_j)| ≤ ρ^{|i-j|} √(Var(Y_i) Var(Y_j))`,
+the total variance satisfies `Var(ĝ_b) ≤ ((1 + ρ) / (1 - ρ)) T² K_r C`. -/
 theorem baseline_variance_bound_of_return_variance
-    [Fintype Ω] [DiscreteMeasurableSpace Ω]
-    {T : ℕ} {H A : Type*} [Fintype H] [DecidableEq H] [Fintype A] [DecidableEq A]
-    (P : PolicyRollout E μ T H A)                            -- Differentiable policy rollout over `T` steps
-    (G b : Fin T → Ω → ℝ)                                    -- Reward-to-go `G_t` and state-dependent baseline `b_t`
-    (rmax M ρ C : ℝ)                                         -- Constants `r_max` (reward bound), `M, ρ` (mixing), and `C` (score bound)
-    (hadapt : P.AdaptedWeight (fun t τ => G t τ - b t τ))    -- Conditioning on `h_j` (`i < j`) fixes centered returns `G_i - b_i, G_j - b_j`
-    (hXbound : ∀ t τ, ‖P.score t τ‖ ^ 2 ≤ C)                 -- Bounded score norm (`‖X_t(τ)‖² ≤ C`, `eq:bounded_scores`)
-    (hGvar : ∀ t : Fin T,                                    -- Step 1️⃣ (`eq:return_variance_bound`): centered return variance bound
+    {T : ℕ} (X : Fin T → Ω → E) (G b : Fin T → Ω → ℝ)
+    (rmax M ρ C : ℝ) (hρ0 : 0 ≤ ρ) (hρ1 : ρ < 1)
+    (hY : ∀ t, MemLp (baselineStep X G b t) 2 μ)
+    (hGb : ∀ t, MemLp (fun τ => G t τ - b t τ) 2 μ)
+    (hcorr : ∀ i j : Fin T, i ≠ j →
+      |totalCovariance μ (baselineStep X G b i) (baselineStep X G b j)| ≤
+        ρ ^ Int.natAbs ((i.val : ℤ) - j.val) *
+          Real.sqrt (totalVariance μ (baselineStep X G b i) *
+            totalVariance μ (baselineStep X G b j)))
+    (hXbound : ∀ t, ∀ᵐ τ ∂μ, ‖X t τ‖ ^ 2 ≤ C)
+    (hGvar : ∀ t : Fin T,
       𝔼[τ ∂μ, (G t τ - b t τ) ^ 2] ≤ ((T - t.val : ℕ) : ℝ) * rewardVarianceConst rmax M ρ) :
-    totalVariance μ (baselineEstimator P.score G b)          -- Conclusion: total variance `Var(ĝ_b)` of the baseline estimator
-      ≤ (T : ℝ) ^ 2 * rewardVarianceConst rmax M ρ * C := by -- is bounded above by `T² K_r C` (quadratic `O(T²)` scaling)
-  -- Prove that the centered per-step gradient contributions `Y_i, Y_j` (`i ≠ j`) are uncorrelated
-  -- (`𝔼[⟪Y_i, Y_j⟫] = 0`) via `orthogonal_baselineSteps_of_finite_policy` (`PolicyRollout.orthogonal_smul`)
-  have horth : ∀ i j, i ≠ j → 𝔼[τ ∂μ, ⟪baselineStep P.score G b i τ, baselineStep P.score G b j τ⟫_ℝ] = 0 :=
-    orthogonal_baselineSteps_of_finite_policy P G b hadapt
-  -- Step 3️⃣ (`eq:baseline_second_moment`): reduce the total variance bound to bounding each per-step second moment `𝔼[‖Y_t‖²]`
-  apply baseline_variance_bound P.score G b (rewardVarianceConst rmax M ρ) C
-    (fun _ => MemLp.of_discrete) horth
+    totalVariance μ (baselineEstimator X G b)
+      ≤ ((1 + ρ) / (1 - ρ)) * (T : ℝ) ^ 2 * rewardVarianceConst rmax M ρ * C := by
+  apply baseline_variance_bound X G b (rewardVarianceConst rmax M ρ) C ρ hρ0 hρ1 hY hcorr
   intro t
-  -- Deduce `0 ≤ C` from `0 ≤ ‖X_t(τ₀)‖² ≤ C` on the non-empty probability space `(Ω, μ)`
   have hC : 0 ≤ C := by
-    obtain ⟨τ₀⟩ := nonempty_of_isProbabilityMeasure μ
-    exact (sq_nonneg _).trans (hXbound t τ₀)
-  -- Step 2️⃣ (`eq:per_step_moment_bound`): combine `‖X_t‖² ≤ C` (`hXbound`) with `𝔼[(G_t - b_t)²] ≤ (T - t) K_r` (`hGvar`)
-  -- to obtain `𝔼[‖Y_t‖²] ≤ (T - t) K_r C`
-  exact baselineStep_secondMoment_bound P.score G b (rewardVarianceConst rmax M ρ) C hC t
-    MemLp.of_discrete MemLp.of_discrete (Eventually.of_forall (hXbound t)) (hGvar t)
+    have hnonempty : (∀ᵐ τ ∂μ, ‖X t τ‖ ^ 2 ≤ C) → ∃ τ, ‖X t τ‖ ^ 2 ≤ C :=
+      fun h => h.exists
+    obtain ⟨τ₀, hτ₀⟩ := hnonempty (hXbound t)
+    exact (sq_nonneg _).trans hτ₀
+  exact baselineStep_secondMoment_bound X G b (rewardVarianceConst rmax M ρ) C hC t
+    (hY t) (hGb t) (hXbound t) (hGvar t)
+
+/-- End-to-end theorem wiring Step 1️⃣ (`rewardToGo_variance_bound_of_mixing`), Step 2️⃣
+(`baselineStep_secondMoment_bound`), and Step 3️⃣ (`baseline_variance_bound`) directly from
+bounded per-step rewards `|r_k| ≤ r_max` (`eq:bounded_rewards`), geometric reward covariance decay
+`|Cov(r_i, r_j)| ≤ M ρ^{|i-j|}` (`eq:mixing_assumption`), bounded per-step score norms
+`‖X_t‖² ≤ C` (`eq:bounded_scores`), and geometric correlation decay on `Y_t` on any probability
+space `(Ω, μ)` and real Hilbert space `E`. -/
+theorem baseline_variance_bound_of_mixing
+    {T : ℕ} (X : Fin T → Ω → E) (r : Fin T → Ω → ℝ)
+    (rmax M ρ C : ℝ) (hM : 0 ≤ M) (hρ0 : 0 ≤ ρ) (hρ1 : ρ < 1)
+    (hrLp : ∀ k, MemLp (r k) 2 μ)
+    (hY : ∀ t, MemLp (baselineStep X (rewardToGo r) (fun t _ => 𝔼[μ; rewardToGo r t]) t) 2 μ)
+    (hr : ∀ k τ, |r k τ| ≤ rmax)
+    (hmix : ∀ i j : Fin T, i ≠ j →
+      |totalCovariance μ (r i) (r j)| ≤ M * ρ ^ Int.natAbs ((i.val : ℤ) - j.val))
+    (hcorr : ∀ i j : Fin T, i ≠ j →
+      |totalCovariance μ (baselineStep X (rewardToGo r) (fun t _ => 𝔼[μ; rewardToGo r t]) i)
+          (baselineStep X (rewardToGo r) (fun t _ => 𝔼[μ; rewardToGo r t]) j)| ≤
+        ρ ^ Int.natAbs ((i.val : ℤ) - j.val) *
+          Real.sqrt (totalVariance μ (baselineStep X (rewardToGo r) (fun t _ => 𝔼[μ; rewardToGo r t]) i) *
+            totalVariance μ (baselineStep X (rewardToGo r) (fun t _ => 𝔼[μ; rewardToGo r t]) j)))
+    (hXbound : ∀ t, ∀ᵐ τ ∂μ, ‖X t τ‖ ^ 2 ≤ C) :
+    totalVariance μ (baselineEstimator X (rewardToGo r) (fun t _ => 𝔼[μ; rewardToGo r t]))
+      ≤ ((1 + ρ) / (1 - ρ)) * (T : ℝ) ^ 2 * rewardVarianceConst rmax M ρ * C := by
+  have hGLp : ∀ t, MemLp (rewardToGo r t) 2 μ := fun t =>
+    memLp_finsetSum (Finset.Ici t) fun k _ => hrLp k
+  apply baseline_variance_bound_of_return_variance X (rewardToGo r)
+    (fun t _ => 𝔼[μ; rewardToGo r t]) rmax M ρ C hρ0 hρ1 hY
+    (fun t => (hGLp t).sub (memLp_const _)) hcorr hXbound
+  intro t
+  have hvar := rewardToGo_variance_bound_of_mixing r rmax M ρ hM hρ0 hρ1 hrLp hr hmix t
+  simpa [totalVariance, Real.norm_eq_abs, sq_abs] using hvar
 
 end PolicyGradient
 
 #print axioms PolicyGradient.baseline_variance_bound_of_return_variance
+#print axioms PolicyGradient.baseline_variance_bound_of_mixing

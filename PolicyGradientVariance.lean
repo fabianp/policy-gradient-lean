@@ -1,4 +1,5 @@
 import Mathlib.Analysis.Calculus.Gradient.Basic
+import Mathlib.Analysis.SpecialFunctions.Log.Deriv
 import Mathlib.MeasureTheory.Function.L2Space
 import Mathlib.Tactic
 
@@ -19,10 +20,12 @@ The structure of this file mirrors the definitions and proof in the blog post st
 * **Preamble (`eq:var_first_step`)**:
   `totalVariance_eq` and `totalVariance_le_secondMoment` expand
   `Var(g) = E[‖g‖²] - ‖E[g]‖² ≤ E[‖g‖²]`.
-* **Step 1️⃣ Uncorrelated per-step scores (`eq:zero_score_mean` – `eq:per_step_decomp`)**:
+* **Step 1️⃣ Uncorrelated per-step scores (`eq:log_derivative_trick`, `eq:zero_score_mean` – `eq:per_step_decomp`)**:
+  - `hasGradientAt_log_comp` and `log_derivative_trick` prove the log-derivative identity
+    `∇_θ log π_θ(a) = π_θ(a)⁻¹ • ∇_θ π_θ(a)` (`eq:log_derivative_trick`) via the chain rule on `Real.log`.
   - `policy_grad_sum_eq_zero` and `finite_policy_score_zero_mean` differentiate the policy
-    normalization identity `∑ a, π_{θ'}(a | h_t) = 1` to prove that the action score has zero
-    conditional expectation (`eq:zero_score_mean`).
+    normalization identity `∑ a, π_{θ'}(a | h_t) = 1` and apply `log_derivative_trick` to prove
+    that the action score has zero conditional expectation (`eq:zero_score_mean`).
   - `tower_property` and `orthogonal_scores_of_finite_policy` prove the law of total expectation
     (`eq:tower_property`) and combine it with zero conditional score mean and `orthogonal_of_lt`
     to obtain `E[⟪X_i, X_j⟫] = 0` for all `i ≠ j` (`eq:uncorrelated_scores`).
@@ -137,18 +140,38 @@ lemma policy_grad_sum_eq_zero {A : Type*} [Fintype A]
   exact hsum.unique hconst
 
 omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
+/-- Chain rule for `θ' ↦ log π(θ')`: if `π` has gradient `grad_π` at `θ` and `π θ ≠ 0`, then
+`log ∘ π` has gradient `(π θ)⁻¹ • grad_π` at `θ`. -/
+lemma hasGradientAt_log_comp (π : E → ℝ) {grad_π θ : E}
+    (hpos : π θ ≠ 0) (hgrad : HasGradientAt π grad_π θ) :
+    HasGradientAt (fun θ' => Real.log (π θ')) ((π θ)⁻¹ • grad_π) θ := by
+  rw [hasGradientAt_iff_hasFDerivAt] at hgrad ⊢
+  convert hgrad.log hpos using 1
+  rw [map_smul]
+
+omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
+/-- Log-derivative trick (`eq:log_derivative_trick`):
+`∇_θ log π(θ) = π(θ)⁻¹ • ∇_θ π(θ)`. -/
+lemma log_derivative_trick (π : E → ℝ) {grad_π θ : E}
+    (hpos : π θ ≠ 0) (hgrad : HasGradientAt π grad_π θ) :
+    gradient (fun θ' => Real.log (π θ')) θ = (π θ)⁻¹ • grad_π :=
+  (hasGradientAt_log_comp π hpos hgrad).gradient
+
+omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
 /-- Equation `eq:zero_score_mean` proved from policy normalization `∑ a, π_{θ'}(a) = 1`:
 for a differentiable policy `π` with non-zero action probabilities `π θ a ≠ 0`, the expected
-log-derivative score `∑ a, π_θ(a) • (π_θ(a)⁻¹ • ∇_θ π_θ(a))` simplifies to `∑ a, ∇_θ π_θ(a)`,
-which equals `0` by `policy_grad_sum_eq_zero`. -/
+log-derivative score `∑ a, π_θ(a) • ∇_θ log π_θ(a)` simplifies via `log_derivative_trick`
+to `∑ a, ∇_θ π_θ(a)`, which equals `0` by `policy_grad_sum_eq_zero`. -/
 lemma finite_policy_score_zero_mean {A : Type*} [Fintype A]
     (π : E → A → ℝ) (grad_π : A → E) (θ : E)
     (hpos : ∀ a : A, π θ a ≠ 0)
     (hnorm : ∀ θ', ∑ a : A, π θ' a = 1)
     (hgrad : ∀ a : A, HasGradientAt (fun θ' => π θ' a) (grad_π a) θ) :
-    ∑ a : A, π θ a • ((π θ a)⁻¹ • grad_π a) = 0 := by
-  have hcancel : ∀ a : A, π θ a • ((π θ a)⁻¹ • grad_π a) = grad_π a := fun a => by
-    rw [smul_smul, mul_inv_cancel₀ (hpos a), one_smul]
+    ∑ a : A, π θ a • gradient (fun θ' => Real.log (π θ' a)) θ = 0 := by
+  have hcancel : ∀ a : A,
+      π θ a • gradient (fun θ' => Real.log (π θ' a)) θ = grad_π a := fun a => by
+    rw [log_derivative_trick (fun θ' => π θ' a) (hpos a) (hgrad a), smul_smul,
+      mul_inv_cancel₀ (hpos a), one_smul]
   simp_rw [hcancel]
   exact policy_grad_sum_eq_zero π grad_π θ hnorm hgrad
 
@@ -166,14 +189,13 @@ lemma orthogonal_of_lt {T : ℕ} (X : Fin T → Ω → E)
         integral_congr_ae (Eventually.of_forall fun τ => real_inner_comm _ _)
       _ = 0 := hlt j i h
 
-omit [MeasurableSpace Ω] [NormedAddCommGroup E] [InnerProductSpace ℝ E] [CompleteSpace E]
-  [IsProbabilityMeasure μ] in
-/-- Per-step score vector `X_t(τ) = ∇_θ log π_θ(a_t | h_t) = π_θ(a_t | h_t)⁻¹ • ∇_θ π_θ(a_t | h_t)`
-defined via the log-derivative identity (`eq:log_derivative_trick`). -/
+omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
+/-- Per-step score vector `X_t(τ) = ∇_θ log π_θ(a_t | h_t)` defined directly as the gradient of
+the log-policy with respect to `θ`. -/
 def policyScore {T : ℕ} {H A : Type*}
-    (π : E → Fin T → H → A → ℝ) (grad_π : Fin T → H → A → E) (θ : E)
+    (π : E → Fin T → H → A → ℝ) (θ : E)
     (hist : Fin T → Ω → H) (act : Fin T → Ω → A) (t : Fin T) (τ : Ω) : E :=
-  (π θ t (hist t τ) (act t τ))⁻¹ • grad_π t (hist t τ) (act t τ)
+  gradient (fun θ' => Real.log (π θ' t (hist t τ) (act t τ))) θ
 
 omit [NormedAddCommGroup E] [InnerProductSpace ℝ E] [CompleteSpace E] in
 /-- Law of total expectation (`eq:tower_property`) proved on a finite trajectory space `Ω`:
@@ -241,7 +263,7 @@ omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
 /-- Per-step score vector `P.score t τ = ∇_θ log π_θ(a_t | h_t)` of a `PolicyRollout`. -/
 def PolicyRollout.score [Fintype Ω] {T : ℕ} {H A : Type*} [DecidableEq H] [Fintype A] [DecidableEq A]
     (P : PolicyRollout E μ T H A) (t : Fin T) (τ : Ω) : E :=
-  policyScore P.π P.grad_π P.θ P.hist P.act t τ
+  policyScore P.π P.θ P.hist P.act t τ
 
 omit [MeasurableSpace Ω] [IsProbabilityMeasure μ] in
 /-- Scalar per-step weights `w_t(τ)` are adapted to `P.hist` if for `i < j`, both `w_i(τ)` and
@@ -267,29 +289,28 @@ lemma PolicyRollout.orthogonal_smul [Fintype Ω] [DiscreteMeasurableSpace Ω]
   rcases P.hadapt i j hij with ⟨f, hf⟩
   rcases hw i j hij with ⟨wi, wj, hwij⟩
   let Yi_of_hj : H → E := fun h =>
-    wi h • ((P.π P.θ i (f h).1 (f h).2)⁻¹ • P.grad_π i (f h).1 (f h).2)
+    wi h • gradient (fun θ' => Real.log (P.π θ' i (f h).1 (f h).2)) P.θ
   have hYi : ∀ τ, w i τ • P.score i τ = Yi_of_hj (P.hist j τ) := by
     intro τ
     dsimp [PolicyRollout.score, policyScore, Yi_of_hj]
     rw [(hwij τ).1, ← hf τ]
   have hYj : ∀ τ, w j τ • P.score j τ =
-      wj (P.hist j τ) • ((P.π P.θ j (P.hist j τ) (P.act j τ))⁻¹ •
-        P.grad_π j (P.hist j τ) (P.act j τ)) := by
+      wj (P.hist j τ) • gradient (fun θ' => Real.log (P.π θ' j (P.hist j τ) (P.act j τ))) P.θ := by
     intro τ
     dsimp [PolicyRollout.score, policyScore]
     rw [(hwij τ).2]
   have heq : (fun τ => ⟪w i τ • P.score i τ, w j τ • P.score j τ⟫_ℝ) =
       fun τ => ⟪Yi_of_hj (P.hist j τ),
-        wj (P.hist j τ) • ((P.π P.θ j (P.hist j τ) (P.act j τ))⁻¹ •
-          P.grad_π j (P.hist j τ) (P.act j τ))⟫_ℝ := by
+        wj (P.hist j τ) • gradient (fun θ' => Real.log (P.π θ' j (P.hist j τ) (P.act j τ))) P.θ⟫_ℝ := by
     ext τ
     rw [hYi τ, hYj τ]
   rw [heq, tower_property (P.hist j) (P.act j) (P.π P.θ j)
-    (fun h a => ⟪Yi_of_hj h, wj h • ((P.π P.θ j h a)⁻¹ • P.grad_π j h a)⟫_ℝ) (P.hpolicy j)]
+    (fun h a => ⟪Yi_of_hj h, wj h • gradient (fun θ' => Real.log (P.π θ' j h a)) P.θ⟫_ℝ)
+    (P.hpolicy j)]
   refine Finset.sum_eq_zero fun h _ => ?_
   have hinner_sum : (∑ a : A, P.π P.θ j h a *
-      ⟪Yi_of_hj h, wj h • ((P.π P.θ j h a)⁻¹ • P.grad_π j h a)⟫_ℝ) =
-      wj h * ⟪Yi_of_hj h, ∑ a : A, P.π P.θ j h a • ((P.π P.θ j h a)⁻¹ • P.grad_π j h a)⟫_ℝ := by
+      ⟪Yi_of_hj h, wj h • gradient (fun θ' => Real.log (P.π θ' j h a)) P.θ⟫_ℝ) =
+      wj h * ⟪Yi_of_hj h, ∑ a : A, P.π P.θ j h a • gradient (fun θ' => Real.log (P.π θ' j h a)) P.θ⟫_ℝ := by
     rw [inner_sum, Finset.mul_sum]
     refine Finset.sum_congr rfl fun a _ => ?_
     simp only [real_inner_smul_right]
